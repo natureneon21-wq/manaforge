@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-0.8.0-d6b26a">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.9.0-d6b26a">
   <img alt="Platform" src="https://img.shields.io/badge/platform-PWA%20%C2%B7%20Android%20%C2%B7%20iOS-3e8ed6">
   <img alt="No build step" src="https://img.shields.io/badge/build-none%20(vanilla%20JS)-2f9e5a">
   <img alt="Status" src="https://img.shields.io/badge/status-prototype-e0563f">
@@ -53,6 +53,7 @@ It runs entirely in the browser, can be installed to the home screen like a nati
 - Formats: Casual 60, Standard, Pioneer, Modern, Pauper, Limited 40 – plus Historic, Timeless, Explorer and Alchemy for Arena folders
 - Mono-colour, two-colour or all combinations; Aggro, Midrange, Control or automatic
 - Considers mana curve, creature count, removal, card draw, tribal synergies and land base – and never uses more copies than you own
+- **Build decks by hand** – search your collection by name, type or rules text, add cards and basic lands (never more copies than you own), set name, format and play style; colours are derived from the cards, and hand-built decks can be saved and analysed by the AI like any other
 - **Build around a card**, build only from selected folders, legality checks
 - **Free-text wishes for the AI** – e.g. “2 decks of 40 cards from my Star Trek cards, easy to play, to play against my son”: Gemini picks the matching sets/folders, builds balanced decks that don't share physical copies and explains how to teach them
 - **Gemini AI** (optional, bring your own free API key): AI-built decks with strategy, play tips and mulligan advice; deck analysis with a fixed grading scale, the best grade reachable with your cards, an honest note when nothing better is possible, and one-tap swap suggestions that the app double-checks

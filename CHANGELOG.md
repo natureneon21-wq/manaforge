@@ -2,6 +2,12 @@
 
 All notable changes to Manaforge are documented here.
 
+## [0.9.0] – 2026-11-29
+### Added
+- Build decks by hand (“✎ Deck selbst bauen” under Deckbau and Decks): choose name, format and source folders, then search your collection by name, type or rules text and add cards and basic lands; you can never add more copies than you own
+- Edit mode for every deck now has a card search, basic land buttons and fields for name, format and play style
+- Deck colours of hand-built decks follow their cards; hand-built decks can be saved and analysed by the AI
+
 ## [0.8.0] – 2026-11-29
 ### Changed
 - AI deck analysis is more consistent and more honest: fixed grading scale (format measured on its own terms, Casual/Limited not against the tournament meta), facts counted by the app (lands, curve, removal, card draw, evasion) instead of AI guesses, lower randomness, and earlier analyses plus applied swaps are passed on so grades don't drift down after following the AI's own advice

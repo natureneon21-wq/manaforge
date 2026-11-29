@@ -1,6 +1,6 @@
 'use strict';
 /* Manaforge – MTG-Sammlung & Deckbau (Prototyp) */
-const APP_VERSION = '0.8.0';
+const APP_VERSION = '0.9.0';
 
 /* ============================================================
    Hilfsfunktionen
@@ -2509,6 +2509,7 @@ function renderBuild() {
       </label>
       <button class="btn primary block" id="go">Deckvorschläge berechnen</button>
       <button class="btn block" id="goAI" style="margin-top:8px;border-color:var(--ai-line);color:var(--ai)">✦ Mit Gemini bauen${hasKey ? '' : ' (API-Key fehlt)'}</button>
+      <button class="btn block" id="goManual" style="margin-top:8px">✎ Deck selbst bauen</button>
     </div>
     <div id="results">${resultsHTML()}</div>`;
 
@@ -2533,6 +2534,7 @@ function renderBuild() {
   }));
   $('#go').addEventListener('click', runSuggest);
   $('#goAI').addEventListener('click', runGemini);
+  $('#goManual').addEventListener('click', newManualDeck);
   $('#wish').addEventListener('input', e => { b.wish = e.target.value; });
   $('#goWish').addEventListener('click', runWish);
 }
@@ -2626,13 +2628,13 @@ function suggHTML(d, i, saved = false) {
   const st = deckStats(d);
   const top = d.cards.map(c => ({ c, k: cardById(c.sid) })).filter(x => x.k && !analyze(x.k).isLand)
     .sort((a, b) => (b.k.rank ? 1 / b.k.rank : 0) - (a.k.rank ? 1 / a.k.rank : 0)).slice(0, 3);
-  const stripe = d.colors.length === 1 ? `var(--${d.colors[0]})` : `linear-gradient(var(--${d.colors[0]}),var(--${d.colors[1] || d.colors[0]}))`;
+  const stripe = !d.colors.length ? 'var(--line)' : d.colors.length === 1 ? `var(--${d.colors[0]})` : `linear-gradient(var(--${d.colors[0]}),var(--${d.colors[1] || d.colors[0]}))`;
   return `<div class="sugg" data-deck="${i}" data-saved="${saved ? 1 : ''}" style="--stripe:${stripe}">
     <div class="thumbs">${top.map(x => x.k.imgS || x.k.img ? `<img loading="lazy" src="${esc(x.k.imgS || x.k.img)}" alt="">` : '<div class="phm"></div>').join('')}</div>
     <div class="grow">
       <h3>${esc(d.name)}</h3>
       <div class="row small muted" style="gap:6px">${pipsHTML(d.colors)} <span>${FORMATS[d.format].label} · ${st.total} Karten · Ø ${st.avg.toFixed(1)}</span></div>
-      ${d.score != null ? `<div class="bar"><i style="width:${d.score}%"></i></div>` : '<div class="tiny" style="color:var(--ai);margin-top:6px">✦ Gemini-Vorschlag</div>'}
+      ${d.score != null ? `<div class="bar"><i style="width:${d.score}%"></i></div>` : d.manual ? '<div class="tiny muted" style="margin-top:6px">✎ Selbst gebaut</div>' : '<div class="tiny" style="color:var(--ai);margin-top:6px">✦ Gemini-Vorschlag</div>'}
       ${d.warnings.length ? `<div class="tiny" style="color:var(--warn);margin-top:5px">⚠ ${esc(d.warnings[0])}</div>` : ''}
     </div>
   </div>`;
@@ -2688,6 +2690,52 @@ function deckRowName(name, c) {
 }
 function isSaved(deck) { return state.decks.some(d => d.id === deck.id); }
 
+/** Deckfarben aus den Karten ableiten (für selbst gebaute Decks) */
+function deckColorsFromCards(deck) {
+  const pips = { W: 0, U: 0, B: 0, R: 0, G: 0 }, lands = { W: 0, U: 0, B: 0, R: 0, G: 0 };
+  for (const it of deck.cards) {
+    const c = cardById(it.sid); if (!c) continue; const a = analyze(c);
+    if (a.isLand) (c.prod || []).forEach(k => { if (k in lands) lands[k] += it.n; });
+    else COLORS.forEach(k => pips[k] += (a.pips[k] || 0) * it.n);
+  }
+  let cs = COLORS.filter(k => pips[k] > 0);
+  if (!cs.length) cs = COLORS.filter(k => lands[k] > 0);
+  return sortColors(cs);
+}
+
+/** Neues, leeres Deck zum Selbstbauen anlegen */
+function newManualDeck() {
+  const digitalOnly = state.folders.some(f => f.digital);
+  const body = openSheet(`<h2>Deck selbst bauen</h2>
+    <label class="field"><span>Name</span><input type="text" id="mdName" placeholder="z. B. Sternenflotte" maxlength="60"></label>
+    <label class="field"><span>Format</span></label>
+    <div class="filters" id="mdFormat">${Object.entries(FORMATS).filter(([, F]) => !F.arena || digitalOnly).map(([k, F], i) => `<button class="fchip ${k === (state.build.format || 'casual60') ? 'on' : ''}" data-v="${k}">${F.label}</button>`).join('')}</div>
+    ${state.folders.length ? `<label class="field"><span>Karten aus</span></label>
+    <div class="filters" id="mdFolders"><button class="fchip on" data-f="">Ganze Sammlung (physisch)</button>${state.folders.map(f => `<button class="fchip" data-f="${f.id}">${f.digital ? '🎮' : '📁'} ${esc(f.name)}</button>`).join('')}</div>` : ''}
+    <p class="small muted">Danach suchst du Karten aus deiner Sammlung heraus und fügst sie hinzu. Die Farben ergeben sich aus den Karten.</p>
+    <button class="btn primary block" id="mdGo">Deck anlegen</button>`);
+  let format = state.build.format && FORMATS[state.build.format] ? state.build.format : 'casual60';
+  if (FORMATS[format].arena && !digitalOnly) format = 'casual60';
+  let folders = [];
+  body.querySelector('#mdFormat').addEventListener('click', e => {
+    const b = e.target.closest('[data-v]'); if (!b) return; format = b.dataset.v;
+    body.querySelectorAll('#mdFormat [data-v]').forEach(x => x.classList.toggle('on', x === b));
+  });
+  body.querySelector('#mdFolders')?.addEventListener('click', e => {
+    const b = e.target.closest('[data-f]'); if (!b) return; const id = b.dataset.f;
+    if (!id) folders = []; else { const i = folders.indexOf(id); i >= 0 ? folders.splice(i, 1) : folders.push(id); }
+    body.querySelectorAll('#mdFolders [data-f]').forEach(x => x.classList.toggle('on', x.dataset.f ? folders.includes(x.dataset.f) : !folders.length));
+  });
+  body.querySelector('#mdGo').onclick = () => {
+    const name = body.querySelector('#mdName').value.trim() || 'Eigenes Deck';
+    const digital = folders.length > 0 && folders.every(id => isDigitalFolder(id));
+    const deck = { id: uid(), format, colors: [], arch: 'midrange', name, cards: [], missing: [], warnings: [], score: null, created: Date.now(), folders: folders.slice(), digital, manual: true };
+    closeSheet();
+    setTimeout(() => openDeck(deck, { edit: true }), 60);
+  };
+}
+
+
 function usageConflicts(deck) {
   if (deck.digital) return new Map();
   const owned = new Map(grouped().map(x => [x.name, x.qty]));
@@ -2701,10 +2749,47 @@ function usageConflicts(deck) {
   return out;
 }
 
-function openDeck(deck) {
+function openDeck(deck, opts = {}) {
   const body = openSheet('', { full: true, onClose: () => { if (state.view === 'decks') renderDecks(); } });
-  const hero = applyDeckTheme(body.parentElement, deck);
-  let edit = false;
+  let hero = applyDeckTheme(body.parentElement, deck);
+  let edit = !!opts.edit, q = '', qtype = 'all';
+  /** nach jeder Änderung: Farben neu bestimmen (eigene Decks), Algorithmus-Stärke verwerfen, speichern */
+  const touch = async () => {
+    if (deck.manual || !deck.colors.length) {
+      const before = deck.colors.join('');
+      deck.colors = deckColorsFromCards(deck);
+      if (deck.colors.join('') !== before) hero = applyDeckTheme(body.parentElement, deck);
+    }
+    deck.score = null;
+    if (isSaved(deck)) await DB.putMany('decks', [deck]);
+  };
+  const resultsHTML2 = () => {
+    const F = FORMATS[deck.format], maxC = maxCopies(F);
+    const pool = deckPool(deck);
+    const ql = q.trim().toLowerCase();
+    const typeOk = (a) => qtype === 'all' || (qtype === 'cre' && a.isCreature) || (qtype === 'spell' && (a.isInstant || a.isSorcery)) ||
+      (qtype === 'other' && !a.isCreature && !a.isInstant && !a.isSorcery && !a.isLand) || (qtype === 'land' && a.isLand);
+    const list = [...pool.values()].filter(p => !p.an.excluded && !p.an.isBasic && typeOk(p.an) && (!F.legal || p.card.leg[F.legal] === 'legal') &&
+      (!ql || p.name.toLowerCase().includes(ql) || (p.card.printed || '').toLowerCase().includes(ql) || (p.card.type || '').toLowerCase().includes(ql) || (ql.length >= 3 && (p.card.text || '').toLowerCase().includes(ql))))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const shown = list.slice(0, 40);
+    return `<div class="tiny muted" style="margin:6px 0">${list.length} passende Karte(n)${list.length > shown.length ? ` · erste ${shown.length} – Suche verfeinern` : ''}</div>
+      ${shown.map(p => {
+        const inD = deck.cards.find(c => c.name === p.name)?.n || 0, lim = Math.min(p.qty, maxC);
+        return `<div class="crow" data-addrow="${esc(p.name)}"><span class="n">${inD || ''}</span><span class="nm">${esc(deckRowName(p.name, p.card))}<span class="tiny muted"> · ${inD}/${lim}</span></span>${manaHTML(p.card.mana)}<button class="qbtn" data-add="${esc(p.name)}" ${inD >= lim ? 'disabled' : ''}>+</button></div>`;
+      }).join('') || '<p class="small muted">Keine Karte gefunden.</p>'}`;
+  };
+  const editPanelHTML = () => `<div class="panel editpanel" style="margin-top:12px">
+      <label class="field"><span>Name</span><input type="text" id="dName" value="${esc(deck.name)}" maxlength="60"></label>
+      <div class="row" style="gap:8px">
+        <label class="field grow"><span>Format</span><select id="dFormat">${Object.entries(FORMATS).filter(([k, F]) => !F.arena || deck.digital || k === deck.format).map(([k, F]) => `<option value="${k}" ${k === deck.format ? 'selected' : ''}>${F.label}</option>`).join('')}</select></label>
+        <label class="field grow"><span>Spielstil</span><select id="dArch">${['aggro', 'midrange', 'control'].map(a => `<option value="${a}" ${a === deck.arch ? 'selected' : ''}>${ARCH_DE[a]}</option>`).join('')}</select></label>
+      </div>
+      <label class="field"><span>Karte hinzufügen</span><input type="search" id="dSearch" placeholder="Name, Typ oder Regeltext …" value="${esc(q)}" autocomplete="off"></label>
+      <div class="filters" id="dType">${[['all', 'Alle'], ['cre', 'Kreaturen'], ['spell', 'Spontan/Hexerei'], ['other', 'Sonstige'], ['land', 'Länder']].map(([v, l]) => `<button class="fchip ${qtype === v ? 'on' : ''}" data-t="${v}">${l}</button>`).join('')}</div>
+      <div class="row small" style="gap:6px;margin-top:8px;flex-wrap:wrap"><span class="muted">Standardland:</span>${COLORS.map(c => `<button class="btn sm" data-basic="${c}" title="${esc(BASICS[c])}"><span class="pip ${c}"></span> +1</button>`).join('')}</div>
+      <div id="dRes">${resultsHTML2()}</div>
+    </div>`;
   const draw = () => {
     const st = deckStats(deck), F = FORMATS[deck.format];
     const conflicts = usageConflicts(deck);
@@ -2730,6 +2815,7 @@ function openDeck(deck) {
       ${deck.warnings.map(w => `<div class="chip warn" style="margin-top:8px">⚠ ${esc(w)}</div>`).join(' ')}
       ${deck.missing?.length ? `<div class="small muted" style="margin-top:6px">Fehlt: ${deck.missing.map(m => `${m.n}× ${m.name}`).join(', ')}</div>` : ''}
       ${conflicts.size ? `<div class="panel small" style="border-color:var(--warn-line)">⚠ ${conflicts.size} Karte(n) sind zusätzlich in anderen gespeicherten Decks verbaut und du besitzt nicht genug Exemplare für beide (markiert).</div>` : ''}
+      ${edit ? editPanelHTML() : ''}
       ${deck.ai ? aiDeckHTML(deck.ai) : ''}
       ${deck.analysis ? analysisHTML(deck.analysis) : ''}
       <div class="stats" style="grid-template-columns:repeat(4,1fr);margin-top:12px">
@@ -2756,10 +2842,42 @@ function openDeck(deck) {
             ${edit ? `<button class="qbtn" data-q="-1">−</button><button class="qbtn" data-q="1">+</button>` : manaHTML(c?.mana)}
           </div>`).join('')}</div>`;
       }).join('')}
+      ${!deck.cards.length ? `<p class="small muted" style="text-align:center;margin-top:14px">Noch keine Karten – ${edit ? 'oben suchen und mit + hinzufügen' : 'tippe auf „Bearbeiten“, um Karten hinzuzufügen'}.</p>` : ''}
       ${saved ? '<button class="btn danger block" style="margin-top:20px" data-del>Deck löschen</button>' : ''}
       <p class="tiny dim" style="text-align:center;margin-top:16px">Kartenbilder &amp; -daten: Scryfall</p>`;
   };
   draw();
+  // Bearbeiten-Panel: Karten suchen und hinzufügen, Name/Format/Spielstil ändern
+  const refreshRes = () => { const r = body.querySelector('#dRes'); if (r) r.innerHTML = resultsHTML2(); };
+  body.addEventListener('input', e => { if (e.target.id === 'dSearch') { q = e.target.value; refreshRes(); } });
+  body.addEventListener('change', async e => {
+    if (e.target.id === 'dName') { deck.name = e.target.value.trim() || deck.name; await touch(); body.querySelector('.shead h2').textContent = deck.name; }
+    if (e.target.id === 'dFormat') { deck.format = e.target.value; await touch(); draw(); }
+    if (e.target.id === 'dArch') { deck.arch = e.target.value; await touch(); }
+  });
+  body.addEventListener('click', async e => {
+    const t = e.target.closest('[data-t]');
+    if (t && t.closest('#dType')) { qtype = t.dataset.t; body.querySelectorAll('#dType [data-t]').forEach(x => x.classList.toggle('on', x === t)); refreshRes(); return; }
+    const add = e.target.closest('[data-add]');
+    if (add) {
+      e.stopPropagation();
+      const p = deckPool(deck).get(add.dataset.add); if (!p) return;
+      const lim = Math.min(p.qty, maxCopies(FORMATS[deck.format]));
+      const it = deck.cards.find(c => c.name === p.name);
+      if ((it?.n || 0) >= lim) { toast(`Du besitzt nur ${p.qty}×`); return; }
+      if (it) it.n++; else deck.cards.push({ name: p.name, n: 1, sid: p.card.id });
+      await touch(); draw(); toast(`+1 ${deckRowName(p.name, p.card)}`, 1200); return;
+    }
+    const bas = e.target.closest('[data-basic]');
+    if (bas) {
+      const c = bas.dataset.basic, name = BASICS[c];
+      const own = ownedGroups(deck).find(x => x.name === name)?.qty || 0;
+      const it = deck.cards.find(x => x.name === name);
+      if (!Settings.get('unlimitedBasics') && (it?.n || 0) >= own) { toast(`Du besitzt nur ${own}× ${name}`); return; }
+      if (it) it.n++; else deck.cards.push({ name, n: 1, sid: basicCard(c).id });
+      await touch(); draw(); return;
+    }
+  });
   body.addEventListener('click', async e => {
     const q = e.target.closest('[data-q]');
     if (q) {
@@ -2775,8 +2893,7 @@ function openDeck(deck) {
         if (it.n >= lim) { toast(owned < maxCopies(F) && !basic ? `Du besitzt nur ${owned}×` : 'Maximum erreicht'); return; }
         it.n++;
       } else { it.n--; if (it.n <= 0) deck.cards = deck.cards.filter(c => c !== it); }
-      deck.score = deck.score != null ? deck.score : null;
-      if (isSaved(deck)) await DB.putMany('decks', [deck]);
+      await touch();
       draw(); return;
     }
     const row = e.target.closest('[data-cname]');
@@ -2794,8 +2911,9 @@ function openDeck(deck) {
     }
     if (e.target.closest('[data-share]')) { shareDeck(deck); return; }
     const sw = e.target.closest('[data-swap]');
-    if (sw) { applySwap(deck, +sw.dataset.swap); draw(); return; }
+    if (sw) { applySwap(deck, +sw.dataset.swap); await touch(); draw(); return; }
     if (e.target.closest('[data-ai]')) {
+      if (deck.cards.reduce((n, c) => n + c.n, 0) < 10) { toast('Für eine Analyse braucht das Deck mindestens 10 Karten.'); return; }
       if (!Settings.get('geminiKey')) { toast('Bitte zuerst einen Gemini-API-Key in den Einstellungen eintragen.', 4000); return; }
       overlay(spinnerHTML('Gemini analysiert das Deck …'));
       try {
@@ -2885,12 +3003,14 @@ async function shareDeck(deck) {
 function renderDecks() {
   const main = $('#main');
   if (!state.decks.length) {
-    main.innerHTML = `<div class="empty"><h2>Noch keine Decks gespeichert</h2><p>Lass dir unter „Deckbau“ Vorschläge machen und speichere die, die du spielen willst.</p><button class="btn primary" id="toBuild">Zum Deckbau</button></div>`;
+    main.innerHTML = `<div class="empty"><h2>Noch keine Decks gespeichert</h2><p>Lass dir unter „Deckbau“ Vorschläge machen oder bau ein Deck selbst zusammen.</p><button class="btn primary" id="toBuild">Zum Deckbau</button><button class="btn" id="newManual" style="margin-top:8px">✎ Deck selbst bauen</button></div>`;
     $('#toBuild').onclick = () => { state.view = 'build'; render(); };
+    $('#newManual').onclick = () => state.collection.length ? newManualDeck() : toast('Erst die Sammlung importieren');
     return;
   }
-  main.innerHTML = `<h2 style="margin:6px 0 4px">Meine Decks</h2><p class="small muted" style="margin:0">${state.decks.length} gespeichert</p>
+  main.innerHTML = `<div class="row" style="align-items:flex-end;margin:6px 0 4px"><div class="grow"><h2 style="margin:0">Meine Decks</h2><p class="small muted" style="margin:0">${state.decks.length} gespeichert</p></div><button class="btn sm" id="newManual">✎ Selbst bauen</button></div>
     ${state.decks.map((d, i) => suggHTML(d, i, true)).join('')}`;
+  $('#newManual').onclick = () => newManualDeck();
 }
 
 /* ============================================================
