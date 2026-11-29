@@ -1,6 +1,6 @@
 'use strict';
 /* Manaforge – MTG-Sammlung & Deckbau (Prototyp) */
-const APP_VERSION = '0.7.1';
+const APP_VERSION = '0.7.2';
 
 /* ============================================================
    Hilfsfunktionen
@@ -718,7 +718,7 @@ function formatRules(F) {
   const unl = Settings.get('unlimitedBasics');
   return `Format: ${F.label} – genau ${F.size} Karten, max. ${maxC >= 99 ? 'beliebig viele' : maxC} Kopien pro Karte (außer Standardländer).` +
     (F.legal ? ` Alle Karten müssen in ${F.label} legal sein (die Liste ist bereits gefiltert).` : '') +
-    (F.limited ? ' Limited-typisch: ca. 17 Länder, 15-17 Kreaturen, Removal und Evasion sind wichtig.' : ' Typisch: 22-26 Länder.') +
+    (F.limited ? ` Pflicht: ${F.lands.midrange} Länder (Aggro ${F.lands.aggro}), dazu 15-17 Kreaturen; Removal und Evasion sind wichtig.` : ` Pflicht: ${F.lands.aggro}-${F.lands.control} Länder je nach Spielstil.`) +
     ` Standardländer (Plains, Island, Swamp, Mountain, Forest) sind ${unl ? 'unbegrenzt verfügbar' : 'nur in der gelisteten Menge verfügbar'}.`;
 }
 
@@ -763,12 +763,14 @@ function validateAIDeck(r, { format, colors, arch, pool }) {
   const unknown = [];
   const deck = new Map();
   const unl = Settings.get('unlimitedBasics');
+  const offColor = [];
   for (const it of r.karten || r.cards || []) {
     const nm = String(it.name || '').trim(); let n = parseInt(it.anzahl ?? it.count ?? 1, 10) || 1;
     const basicColor = Object.keys(BASICS).find(k => BASICS[k].toLowerCase() === nm.toLowerCase());
     let p = byLower.get(nm.toLowerCase());
     if (basicColor && !p) p = { name: BASICS[basicColor], card: basicCard(basicColor), qty: unl ? 999 : 0, an: analyze(basicCard(basicColor)), base: {} };
     if (!p) { unknown.push(nm); continue; }
+    if (!p.an.isLand && colors.length && !castable(p.card, set)) { offColor.push(nm); continue; }
     const lim = p.an.isBasic ? (unl ? 99 : p.qty) : Math.min(p.qty, maxC);
     const cur = deck.get(p.name)?.n || 0;
     n = Math.max(0, Math.min(n, lim - cur));
@@ -805,9 +807,58 @@ function validateAIDeck(r, { format, colors, arch, pool }) {
     }
     fixes.push('mit Algorithmus auf ' + total + ' Karten aufgefüllt');
   }
+  // Länderzahl prüfen: KI-Decks haben oft zu wenige Länder (z. B. 11 statt 17 in 40 Karten)
+  const landTarget = F.lands[arch] || F.lands.midrange;
+  const landCount = () => [...deck.values()].filter(d => d.p.an.isLand).reduce((s, d) => s + d.n, 0);
+  let ln = landCount();
+  if (total === F.size && colors.length && (ln < landTarget - 1 || ln > landTarget + 2)) {
+    const before = ln;
+    const pips = { W: 0, U: 0, B: 0, R: 0, G: 0 };
+    for (const d of deck.values()) if (!d.p.an.isLand) COLORS.forEach(k => pips[k] += (d.p.an.pips[k] || 0) * d.n);
+    const basicOf = c => deck.get(BASICS[c])?.p || pool.get(BASICS[c]) || { name: BASICS[c], card: basicCard(c), qty: 999, an: analyze(basicCard(c)), base: {} };
+    const have = c => deck.get(BASICS[c])?.n || 0;
+    const need = c => (pips[c] + .5) / (have(c) + 1);   // Farbe mit dem größten Bedarf je Standardland
+    while (ln < landTarget) {
+      const cs = colors.filter(c => unl || have(c) < basicOf(c).qty).sort((a, b) => need(b) - need(a));
+      const cut = [...deck.values()].filter(d => !d.p.an.isLand && d.n > 0).sort((a, b) => baseOf(a.p, arch, F.limited) - baseOf(b.p, arch, F.limited))[0];
+      if (!cs.length || !cut) break;
+      cut.n--;
+      const p = basicOf(cs[0]), d = deck.get(p.name) || { p, n: 0 }; d.n++; deck.set(p.name, d); ln++;
+    }
+    while (ln > landTarget + 1) {
+      const cs = colors.filter(c => have(c) > 0).sort((a, b) => need(a) - need(b));
+      const add = [...pool.values()].filter(p => !p.an.isLand && !p.an.excluded && (!F.legal || p.card.leg[F.legal] === 'legal') && castable(p.card, set) && (deck.get(p.name)?.n || 0) < Math.min(p.qty, maxC))
+        .sort((a, b) => baseOf(b, arch, F.limited) - baseOf(a, arch, F.limited))[0];
+      if (!cs.length || !add) break;
+      deck.get(BASICS[cs[0]]).n--;
+      const d = deck.get(add.name) || { p: add, n: 0 }; d.n++; deck.set(add.name, d); ln--;
+    }
+    if (ln !== before) fixes.push(`Länder von ${before} auf ${ln} angepasst`);
+  }
+  // Standardländer passend zu den Farbsymbolen verteilen (z. B. nicht 11 Ebenen + 6 Inseln bei gleich vielen Symbolen)
+  if (unl && colors.length) {
+    const pips = { W: 0, U: 0, B: 0, R: 0, G: 0 };
+    for (const d of deck.values()) if (!d.p.an.isLand) COLORS.forEach(k => pips[k] += (d.p.an.pips[k] || 0) * d.n);
+    const basics = [...deck.values()].filter(d => d.p.an.isBasic);
+    const B = basics.reduce((s, d) => s + d.n, 0);
+    const cs = colors.filter(c => pips[c] > 0); if (!cs.length) cs.push(...colors);
+    const sum = cs.reduce((s, c) => s + pips[c], 0) || cs.length;
+    const share = cs.map(c => ({ c, x: B * (pips[c] || 1) / sum }));
+    share.forEach(o => o.n = Math.floor(o.x));
+    let rest = B - share.reduce((s, o) => s + o.n, 0);
+    share.sort((a, b) => (b.x - b.n) - (a.x - a.n)).forEach(o => { if (rest > 0) { o.n++; rest--; } });
+    if (B) {
+      const old = basics.map(d => d.p.name + d.n).sort().join();
+      basics.forEach(d => deck.delete(d.p.name));
+      for (const o of share) if (o.n) { const p = pool.get(BASICS[o.c]) || { name: BASICS[o.c], card: basicCard(o.c), qty: 999, an: analyze(basicCard(o.c)), base: {} }; deck.set(p.name, { p, n: o.n }); }
+      const now = [...deck.values()].filter(d => d.p.an.isBasic).map(d => d.p.name + d.n).sort().join();
+      if (old !== now) fixes.push('Standardländer nach Farben verteilt');
+    }
+  }
   const cards = [...deck.values()].filter(d => d.n > 0).map(d => ({ name: d.p.name, n: d.n, sid: d.p.card.id }));
   const warnings = [];
   if (unknown.length) warnings.push(`${unknown.length} KI-Karte(n) nicht in der Sammlung, entfernt`);
+  if (offColor.length) fixes.push(`${offColor.length} Karte(n) außerhalb der Deckfarben ersetzt`);
   if (total < F.size) warnings.push(`Nur ${total} von ${F.size} Karten`);
   return {
     id: uid(), format, colors: sortColors(colors), arch, name: (r.name || deckName(colors, arch)) + ' ✦',
@@ -941,7 +992,7 @@ Verwende AUSSCHLIESSLICH Karten aus der Liste (die Zahl vor dem x ist die verfü
 
 Antworte NUR mit JSON:
 {"decks":[{"name":"kurzer deutscher Deckname","farben":["W","U"],"archetyp":"Aggro|Midrange|Kontrolle","strategie":"2-4 Sätze auf Deutsch","karten":[{"name":"exakter englischer Kartenname","anzahl":2}],"spieltipps":["kurzer Tipp"],"mulligan":"1 Satz"}],"hinweis":"${plan.simple ? '3-5 Sätze auf Deutsch: wie man die Decks einem Anfänger beibringt (Ablauf einer Runde, worauf achten)' : '1-2 Sätze auf Deutsch'}"}
-Jedes Deck muss inklusive Länder genau ${F.size} Karten haben.
+Jedes Deck muss inklusive Länder genau ${F.size} Karten haben, davon ${F.lands.midrange} Länder (bei Aggro ${F.lands.aggro}); fehlende Länder mit Standardländern der Deckfarben auffüllen.
 
 Kartenliste (Anzahl x Name | Kosten | Typ | Text | Stärke):
 ${cands.map(p => cardLine(p, maxC)).join('\n')}`;

@@ -2,6 +2,12 @@
 
 All notable changes to Manaforge are documented here.
 
+## [0.7.2] – 2026-11-29
+### Fixed
+- AI-built decks could have far too few lands (e.g. 11 in a 40-card deck). The app now enforces the usual land count (40 cards: 17, aggro 16; 60 cards: 22–26) by swapping the weakest spells for basic lands, and the AI is told the exact number
+- Basic lands are distributed according to the colour symbols of the deck's spells
+- Cards outside the deck's colours suggested by the AI are replaced
+
 ## [0.7.1] – 2026-11-29
 ### Fixed
 - AI wishes: cards from other sets could end up in the decks (e.g. Avatar cards in a Star Trek request). Sets and folders whose name appears in the wish are now detected by the app itself and take precedence over the AI's interpretation; the AI also sees example cards per set and is told not to include other franchises
