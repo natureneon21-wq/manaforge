@@ -2,6 +2,10 @@
 
 All notable changes to Manaforge are documented here.
 
+## [0.7.1] – 2026-11-29
+### Fixed
+- AI wishes: cards from other sets could end up in the decks (e.g. Avatar cards in a Star Trek request). Sets and folders whose name appears in the wish are now detected by the app itself and take precedence over the AI's interpretation; the AI also sees example cards per set and is told not to include other franchises
+
 ## [0.7.0] – 2026-11-29
 ### Added
 - “Wunsch an die KI”: describe in your own words what you want (e.g. “2 decks of 40 cards from my Star Trek cards, easy to play, so I can play against my son”). Gemini works out the number of decks, deck size, matching sets or folders, colours and difficulty, then builds the decks only from those cards

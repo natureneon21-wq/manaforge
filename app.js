@@ -1,6 +1,6 @@
 'use strict';
 /* Manaforge – MTG-Sammlung & Deckbau (Prototyp) */
-const APP_VERSION = '0.7.0';
+const APP_VERSION = '0.7.1';
 
 /* ============================================================
    Hilfsfunktionen
@@ -849,8 +849,8 @@ function collectionOverview(folders) {
     if (fset ? !fset.has(e.folder || '_none') : dig.has(e.folder)) continue;
     const c = e.sid && state.cards.get(e.sid); if (!c) continue;
     total += e.qty;
-    const k = c.set || e.set; const st = sets.get(k) || { code: k, name: c.setName || e.setName || k.toUpperCase(), n: 0 };
-    st.n += e.qty; sets.set(k, st);
+    const k = c.set || e.set; const st = sets.get(k) || { code: k, name: c.setName || e.setName || k.toUpperCase(), n: 0, ex: [] };
+    st.n += e.qty; if (st.ex.length < 3 && !st.ex.includes(c.name)) st.ex.push(c.name); sets.set(k, st);
     const fn = e.folder ? (state.folders.find(f => f.id === e.folder)?.name || '?') : '(ohne Ordner)';
     fol.set(fn, (fol.get(fn) || 0) + e.qty);
   }
@@ -865,14 +865,14 @@ async function geminiWishPlan(wish, folders) {
 Wunsch: """${wish}"""
 
 Verfügbare Formate: ${fmts}. Wähle limited40 für 40-Karten-Decks, casual60 für 60 Karten ohne Formatwunsch.
-Editionen in der Sammlung (Code | Name | Anzahl Karten):
-${ov.sets.map(x => `${x.code} | ${x.name} | ${x.n}`).join('\n')}
+Editionen in der Sammlung (Code | Name | Anzahl Karten | Beispielkarten):
+${ov.sets.map(x => `${x.code} | ${x.name} | ${x.n} | z. B. ${x.ex.join(', ')}`).join('\n')}
 Ordner (Name | Anzahl):
 ${ov.folders.map(([n, c]) => `${n} | ${c}`).join('\n')}
 
 Antworte NUR mit JSON:
 {"anzahl_decks":1,"format":"limited40","sets":["Editionscodes, auf die der Wunsch passt – leer = alle"],"ordner":["Ordnernamen, falls der Wunsch einen Ordner meint – sonst leer"],"farben":[["W","U"]],"einfach":false,"gleichzeitig":false,"ausgeglichen":false,"zusammenfassung":"1 Satz auf Deutsch, was gebaut wird","hinweise":"Wünsche für den Deckbauer in 1-3 Sätzen"}
-Regeln: "sets" nur mit Codes aus der Liste (z. B. alle Editionen, die zum genannten Thema gehören). "farben" nur füllen, wenn der Wunsch Farben nennt, sonst leere Liste. "einfach" = true bei Anfängern, Kindern oder „leicht zu spielen“. "gleichzeitig" = true, wenn die Decks gegeneinander gespielt werden sollen (dann darf keine Karte doppelt verwendet werden). "ausgeglichen" = true, wenn die Decks etwa gleich stark sein sollen.`;
+Regeln: "sets" nur mit Codes aus der Liste: alle Editionen, die zum genannten Thema gehören (auch zugehörige Commander-, Token- oder Bonus-Editionen), aber KEINE Editionen anderer Themen oder Franchises. "farben" nur füllen, wenn der Wunsch Farben nennt, sonst leere Liste. "einfach" = true bei Anfängern, Kindern oder „leicht zu spielen“. "gleichzeitig" = true, wenn die Decks gegeneinander gespielt werden sollen (dann darf keine Karte doppelt verwendet werden). "ausgeglichen" = true, wenn die Decks etwa gleich stark sein sollen.`;
   const r = await geminiCall(prompt, true);
   const known = new Set(ov.sets.map(x => x.code));
   const plan = {
@@ -884,9 +884,27 @@ Regeln: "sets" nur mit Codes aus der Liste (z. B. alle Editionen, die zum genann
     simple: !!r.einfach, together: !!r.gleichzeitig, balanced: !!r.ausgeglichen,
     summary: String(r.zusammenfassung || ''), notes: String(r.hinweise || ''),
   };
-  const fids = plan.folderNames.map(n => state.folders.find(f => f.name.toLowerCase() === n.toLowerCase())?.id || (/ohne ordner/i.test(n) ? '_none' : null)).filter(Boolean);
+  let fids = plan.folderNames.map(n => state.folders.find(f => f.name.toLowerCase() === n.toLowerCase())?.id || (/ohne ordner/i.test(n) ? '_none' : null)).filter(Boolean);
+  // Editionen/Ordner, deren Name im Wunsch steht, haben Vorrang vor der Deutung der KI (z. B. „Star Trek“)
+  const loc = themeMatches(wish, ov);
+  if (loc.sets.length) plan.sets = loc.sets;
+  if (loc.folders.length) fids = loc.folders;
   plan.folderIds = fids;
+  plan.folderNames = fids.map(id => id === '_none' ? 'ohne Ordner' : state.folders.find(f => f.id === id)?.name).filter(Boolean);
   return plan;
+}
+
+/** Findet Editionen und Ordner, deren Name (ohne allgemeine Zusätze) im Wunschtext vorkommt */
+const THEME_STOP = new Set(['the', 'of', 'and', 'a', 'an', 'der', 'die', 'das', 'und', 'commander', 'tokens', 'token', 'promos', 'promo', 'art', 'series', 'cards', 'card', 'edition', 'set', 'deck', 'decks', 'collection', 'collector', 'booster', 'jumpstart', 'front', 'minigames', 'substitute', 'eternal', 'alchemy', 'secret', 'lair', 'drop', 'universes', 'beyond', 'magic', 'gathering', 'mtg']);
+function themeMatches(wish, ov) {
+  const norm = t => String(t || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9äöüß]+/g, ' ').trim();
+  const w = ' ' + norm(wish) + ' ';
+  const words = t => norm(t).split(' ').filter(x => x.length >= 3 && !THEME_STOP.has(x));
+  const hit = name => { const ws = words(name); return ws.length > 0 && ws.every(x => w.includes(' ' + x + ' ') || w.includes(' ' + x + 's ') || w.includes(' ' + x + '-')); };
+  const sets = ov.sets.filter(x => hit(x.name)).map(x => x.code);
+  const folderWord = /ordner|folder|binder|mappe/i.test(wish);
+  const folders = state.folders.filter(f => !f.digital && hit(f.name) && (folderWord || words(f.name).length >= 2)).map(f => f.id);
+  return { sets, folders };
 }
 
 /** Pool-Kopie mit bereits verbrauchten Exemplaren (für Decks, die gleichzeitig gespielt werden) */
