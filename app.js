@@ -1,6 +1,6 @@
 'use strict';
 /* Manaforge – MTG-Sammlung & Deckbau (Prototyp) */
-const APP_VERSION = '0.7.2';
+const APP_VERSION = '0.8.0';
 
 /* ============================================================
    Hilfsfunktionen
@@ -675,7 +675,7 @@ const cardById = (sid) => state.cards.get(sid) || (String(sid).startsWith('basic
    ============================================================ */
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
-async function geminiCall(prompt, json = true) {
+async function geminiCall(prompt, json = true, temperature = 0.6) {
   const key = Settings.get('geminiKey');
   if (!key) throw new Error('Kein Gemini-API-Key hinterlegt (Einstellungen).');
   const model = (Settings.get('geminiModel') || 'gemini-flash-latest').replace(/^models\//, '');
@@ -684,7 +684,7 @@ async function geminiCall(prompt, json = true) {
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
     body: JSON.stringify({
       contents: [{ role: 'user', parts: Array.isArray(prompt) ? prompt : [{ text: prompt }] }],
-      generationConfig: { temperature: 0.6, ...(json ? { responseMimeType: 'application/json' } : {}) },
+      generationConfig: { temperature, ...(json ? { responseMimeType: 'application/json' } : {}) },
     }),
   });
   const data = await res.json().catch(() => ({}));
@@ -719,7 +719,8 @@ function formatRules(F) {
   return `Format: ${F.label} – genau ${F.size} Karten, max. ${maxC >= 99 ? 'beliebig viele' : maxC} Kopien pro Karte (außer Standardländer).` +
     (F.legal ? ` Alle Karten müssen in ${F.label} legal sein (die Liste ist bereits gefiltert).` : '') +
     (F.limited ? ` Pflicht: ${F.lands.midrange} Länder (Aggro ${F.lands.aggro}), dazu 15-17 Kreaturen; Removal und Evasion sind wichtig.` : ` Pflicht: ${F.lands.aggro}-${F.lands.control} Länder je nach Spielstil.`) +
-    ` Standardländer (Plains, Island, Swamp, Mountain, Forest) sind ${unl ? 'unbegrenzt verfügbar' : 'nur in der gelisteten Menge verfügbar'}.`;
+    ` Standardländer (Plains, Island, Swamp, Mountain, Forest) sind ${unl ? 'unbegrenzt verfügbar' : 'nur in der gelisteten Menge verfügbar'}.` +
+    ' Farblose Karten (Artefakte, Kosten ohne Farbsymbol) passen in jedes Deck und dürfen genutzt werden.';
 }
 
 /** Gemini baut ein Deck aus der Sammlung; wird anschließend validiert und aufgefüllt */
@@ -868,27 +869,78 @@ function validateAIDeck(r, { format, colors, arch, pool }) {
   };
 }
 
+/** Von der App gezählte Fakten zum Deck – damit die KI nicht schätzen muss und konsistent bewertet */
+function deckFacts(deck) {
+  const st = deckStats(deck); let removal = 0, draw = 0, evasion = 0, colorless = 0;
+  for (const it of deck.cards) {
+    const c = cardById(it.sid); if (!c) continue; const a = analyze(c);
+    if (a.isLand) continue;
+    if (a.roles.removal) removal += it.n; if (a.roles.draw) draw += it.n; if (a.roles.evasion) evasion += it.n;
+    if (!COLORS.some(k => a.pips[k] > 0)) colorless += it.n;
+  }
+  return { ...st, removal, draw, evasion, colorless };
+}
+
+/** Kartenauswahl, aus der ein Deck stammen darf (bei Wunsch-Decks z. B. nur Star Trek) */
+function deckPool(deck) {
+  const f = deck.ai?.filter;
+  if (!f) return buildPool(deck.folders || []);
+  const sets = new Set(f.sets || []), fids = new Set(f.folders || []);
+  return buildPool(deck.folders || [], (e, c) => (!sets.size || sets.has(c.set)) && (!fids.size || fids.has(e.folder || '_none')));
+}
+
 async function geminiAnalyze(deck) {
   const F = FORMATS[deck.format], set = new Set(deck.colors), maxC = maxCopies(F);
-  const pool = buildPool(deck.folders || []);
+  const pool = deckPool(deck);
   const inDeck = new Set(deck.cards.map(c => c.name));
-  const list = deck.cards.map(c => { const k = cardById(c.sid); return `${c.n}x ${c.name} | ${k?.mana || '-'} | ${k?.type || ''} | ${shortText(k?.text, 110)}`; }).join('\n');
+  const list = deck.cards.map(c => { const k = cardById(c.sid); return `${c.n}x ${c.name} | ${k?.mana || '-'} | ${k?.type || ''} | ${shortText(k?.text, 110)}${k?.pow != null ? ` | ${k.pow}/${k.tou}` : ''}`; }).join('\n');
   const others = [...pool.values()].filter(p => !inDeck.has(p.name) && !p.an.excluded && !p.an.isBasic && (!F.legal || p.card.leg[F.legal] === 'legal') &&
     (p.an.isLand ? landFits(p.card, p.an, set, deck.colors.length === 1) : castable(p.card, set)))
     .sort((a, b) => baseOf(b, deck.arch, F.limited) - baseOf(a, deck.arch, F.limited)).slice(0, 160);
-  const prompt = `Du bist ein erfahrener Magic: The Gathering Coach. Analysiere dieses Deck und schlage Verbesserungen vor – aber NUR mit Karten aus der Liste „Weitere verfügbare Karten“ (physische Sammlung des Spielers).
+  const fa = deckFacts(deck), landT = F.lands[deck.arch] || F.lands.midrange;
+  const hist = (deck.analysisHistory || []).slice(-2);
+  const histTxt = hist.length ? `\nFrühere Analysen dieses Decks (bleib konsistent!):\n${hist.map((h, i) => `- Analyse ${i + 1}: Note ${h.note}${h.potenzial ? `, erreichbar ${h.potenzial}` : ''}${h.done?.length ? `; danach übernommene Tausche: ${h.done.map(t => `${t.anzahl || 1}× ${t.raus} → ${t.rein}`).join(', ')}` : ''}`).join('\n')}
+Wenn das Deck nur durch deine eigenen Vorschläge verändert wurde, darf die Note nicht schlechter werden, außer du nennst konkret, welcher Tausch geschadet hat. Schlage nicht vor, übernommene Tausche rückgängig zu machen.` : '';
+  const prompt = `Du bist ein erfahrener, ehrlicher Magic: The Gathering Coach. Analysiere dieses Deck und schlage Verbesserungen vor – aber NUR mit Karten aus der Liste „Weitere verfügbare Karten“ (physische Sammlung des Spielers).
 ${formatRules(F)}
+
+Bewertungsmaßstab (Schulnoten, ${F.label} wird an seinem eigenen Format gemessen – Casual/Limited NICHT am Turnier-Metagame):
+1 = herausragend: klarer Plan, perfekte Kurve, starke Karten, viel Interaktion
+2 = gut: stimmige Kurve, genug Länder, 3+ Removal, klare Siegbedingung, kaum schwache Karten
+3 = solide spielbar: funktioniert, aber einzelne schwache Karten oder Lücken (z. B. wenig Removal)
+4 = schwach: Kurve oder Manabasis wackelt, viele Füllkarten
+5–6 = kaum spielbar: falsche Länderzahl, Farben passen nicht, kein Plan
+Nutze Tendenzen wie 2-, 2-3, 3+. Bewerte die Karten, nicht die Länge deiner Antwort.
+
+Von der App gezählte Fakten (verlässlich):
+${fa.total} Karten, ${fa.lands} Länder (Richtwert ${landT}), ${fa.creatures} Kreaturen, Ø Manawert ${fa.avg.toFixed(2)}, Kurve 1:${fa.curve[1]} 2:${fa.curve[2]} 3:${fa.curve[3]} 4:${fa.curve[4]} 5:${fa.curve[5]} 6+:${fa.curve[6]}, Removal ${fa.removal}, Kartenvorteil ${fa.draw}, Ausweichfähigkeiten ${fa.evasion}, farblose Zauber ${fa.colorless}.
+${histTxt}
+
+Ziel: Das Deck soll besser als Note 3 werden. Schlage NUR Tausche vor, die das Deck klar verbessern (stärkere Karte, bessere Kurve, mehr Removal, passendere Synergie). Farblose Karten (Artefakte, Kosten ohne Farbsymbol) passen in jedes Deck und sind erlaubt. Wenn das Ziel mit den verfügbaren Karten nicht erreichbar ist oder du keine echte Verbesserung findest, sag das ehrlich in "grenze" und gib eine leere oder kurze Tauschliste – lieber kein Vorschlag als eine Verschlechterung.
 
 Deck „${deck.name}“:
 ${list}
 
-Weitere verfügbare Karten (Anzahl x Name | Kosten | Typ | Text):
+Weitere verfügbare Karten (Anzahl x Name | Kosten | Typ | Text | Stärke):
 ${others.map(p => cardLine(p, maxC)).join('\n') || '(keine)'}
 
 Antworte NUR mit JSON:
-{"bewertung":"2-4 Sätze auf Deutsch","note":"Schulnote 1-6","staerken":["..."],"schwaechen":["..."],"tausch":[{"raus":"Kartenname im Deck","rein":"Kartenname aus der Liste","anzahl":1,"grund":"kurz"}],"spieltipps":["..."]}
-Maximal 6 Tauschvorschläge. Die Deckgröße muss gleich bleiben.`;
-  return geminiCall(prompt, true);
+{"bewertung":"2-4 Sätze auf Deutsch","note":"z. B. 2-","note_erreichbar":"beste Note, die mit diesen Karten realistisch möglich ist","grenze":"ehrlicher Satz, wenn mit diesen Karten (oder deinen Fähigkeiten) kaum mehr geht – sonst leer","staerken":["..."],"schwaechen":["..."],"tausch":[{"raus":"Kartenname im Deck","rein":"Kartenname aus der Liste","anzahl":1,"grund":"kurz","effekt":"klein|mittel|groß"}],"spieltipps":["..."]}
+Maximal 6 Tauschvorschläge, nach Wirkung sortiert. Die Deckgröße muss gleich bleiben.`;
+  const r = await geminiCall(prompt, true, 0.2);
+  // Tauschvorschläge gegenprüfen: nur verfügbare Karten, Warnung, wenn die App die neue Karte deutlich schwächer einschätzt
+  const byName = n => { const l = String(n || '').toLowerCase(); return [...pool.values()].find(p => p.name.toLowerCase() === l || p.name.split(' // ')[0].toLowerCase() === l); };
+  r.tausch = (r.tausch || []).filter(t => {
+    const pin = byName(t.rein), outC = deck.cards.find(c => c.name.toLowerCase() === String(t.raus).toLowerCase() || c.name.split(' // ')[0].toLowerCase() === String(t.raus).toLowerCase());
+    if (!pin || !outC) return false;
+    const pout = byName(outC.name) || { card: cardById(outC.sid), an: analyze(cardById(outC.sid) || {}), base: {} };
+    if (!pin.an.isLand && !pout.an?.isLand && pout.card) {
+      const d = baseOf(pin, deck.arch, F.limited) - baseOf(pout, deck.arch, F.limited);
+      if (d < -1.2) t.warn = 'Laut App-Bewertung eher schwächer – nur übernehmen, wenn der Grund überzeugt';
+    }
+    return true;
+  });
+  return r;
 }
 
 /* ---------- Freier Wunsch an die KI („2 Decks à 40 aus Star Trek, einfach zu spielen“) ---------- */
@@ -924,7 +976,7 @@ ${ov.folders.map(([n, c]) => `${n} | ${c}`).join('\n')}
 Antworte NUR mit JSON:
 {"anzahl_decks":1,"format":"limited40","sets":["Editionscodes, auf die der Wunsch passt – leer = alle"],"ordner":["Ordnernamen, falls der Wunsch einen Ordner meint – sonst leer"],"farben":[["W","U"]],"einfach":false,"gleichzeitig":false,"ausgeglichen":false,"zusammenfassung":"1 Satz auf Deutsch, was gebaut wird","hinweise":"Wünsche für den Deckbauer in 1-3 Sätzen"}
 Regeln: "sets" nur mit Codes aus der Liste: alle Editionen, die zum genannten Thema gehören (auch zugehörige Commander-, Token- oder Bonus-Editionen), aber KEINE Editionen anderer Themen oder Franchises. "farben" nur füllen, wenn der Wunsch Farben nennt, sonst leere Liste. "einfach" = true bei Anfängern, Kindern oder „leicht zu spielen“. "gleichzeitig" = true, wenn die Decks gegeneinander gespielt werden sollen (dann darf keine Karte doppelt verwendet werden). "ausgeglichen" = true, wenn die Decks etwa gleich stark sein sollen.`;
-  const r = await geminiCall(prompt, true);
+  const r = await geminiCall(prompt, true, 0.2);
   const known = new Set(ov.sets.map(x => x.code));
   const plan = {
     n: Math.max(1, Math.min(4, parseInt(r.anzahl_decks, 10) || 1)),
@@ -1012,6 +1064,7 @@ ${cands.map(p => cardLine(p, maxC)).join('\n')}`;
     if (plan.together) deck.cards.forEach(c => { if (!pool.get(c.name)?.an.isBasic) used.set(c.name, (used.get(c.name) || 0) + c.n); });
     deck.folders = (b.folders || []).slice(); deck.digital = false;
     deck.ai.wish = wish;
+    deck.ai.filter = { sets: plan.sets.slice(), folders: plan.folderIds.slice() };
     decks.push(deck);
   }
   if (!decks.length) throw new Error('Gemini hat keine Decks geliefert.');
@@ -2746,6 +2799,9 @@ function openDeck(deck) {
       if (!Settings.get('geminiKey')) { toast('Bitte zuerst einen Gemini-API-Key in den Einstellungen eintragen.', 4000); return; }
       overlay(spinnerHTML('Gemini analysiert das Deck …'));
       try {
+        if (deck.analysis) {
+          deck.analysisHistory = (deck.analysisHistory || []).concat([{ note: deck.analysis.note, potenzial: deck.analysis.note_erreichbar || '', done: (deck.analysis.tausch || []).filter(t => t.done).map(t => ({ raus: t.raus, rein: t.rein, anzahl: t.anzahl })) }]).slice(-4);
+        }
         deck.analysis = await geminiAnalyze(deck);
         if (isSaved(deck)) await DB.putMany('decks', [deck]);
         overlay(); draw();
@@ -2774,11 +2830,13 @@ function aiDeckHTML(ai) {
     ${ai.fixes?.length ? `<p class="tiny dim">Korrektur: ${esc(ai.fixes.join(', '))}</p>` : ''}</div>`;
 }
 function analysisHTML(an) {
-  return `<div class="ai-box analysis"><h3>✦ KI-Analyse ${an.note ? `<span class="chip" style="margin-left:6px">Note ${esc(an.note)}</span>` : ''}</h3>
+  return `<div class="ai-box analysis"><h3>✦ KI-Analyse ${an.note ? `<span class="chip" style="margin-left:6px">Note ${esc(an.note)}</span>` : ''}${an.note_erreichbar ? `<span class="chip" style="margin-left:6px">erreichbar ${esc(an.note_erreichbar)}</span>` : ''}</h3>
     <p style="margin:6px 0">${esc(an.bewertung)}</p>
+    ${an.grenze ? `<p class="small" style="margin:6px 0;padding:8px 10px;border-radius:10px;border:1px solid var(--warn-line);color:var(--warn)">${esc(an.grenze)}</p>` : ''}
     ${an.staerken?.length ? `<b class="small">Stärken</b>${ul(an.staerken)}` : ''}
     ${an.schwaechen?.length ? `<b class="small">Schwächen</b>${ul(an.schwaechen)}` : ''}
-    ${an.tausch?.length ? `<b class="small">Tauschvorschläge</b>${an.tausch.map((t, i) => `<div class="swap small"><div class="grow"><span style="color:var(--danger)">− ${esc(t.anzahl || 1)}× ${esc(t.raus)}</span><br><span style="color:var(--ok)">+ ${esc(t.anzahl || 1)}× ${esc(t.rein)}</span><div class="tiny muted">${esc(t.grund)}</div></div>${t.done ? '<span class="chip good">✓</span>' : `<button class="btn sm" data-swap="${i}">Übernehmen</button>`}</div>`).join('')}` : ''}
+    ${an.tausch?.length ? `<b class="small">Tauschvorschläge</b>${an.tausch.map((t, i) => `<div class="swap small"><div class="grow"><span style="color:var(--danger)">− ${esc(t.anzahl || 1)}× ${esc(t.raus)}</span><br><span style="color:var(--ok)">+ ${esc(t.anzahl || 1)}× ${esc(t.rein)}</span><div class="tiny muted">${esc(t.grund)}${t.effekt ? ` · Wirkung: ${esc(t.effekt)}` : ''}</div>${t.warn ? `<div class="tiny" style="color:var(--warn)">⚠ ${esc(t.warn)}</div>` : ''}</div>${t.done ? '<span class="chip good">✓</span>' : `<button class="btn sm" data-swap="${i}">Übernehmen</button>`}</div>`).join('')}` : ''}
+    ${!an.tausch?.length ? `<p class="small muted" style="margin:6px 0">Keine Tauschvorschläge – mit den verfügbaren Karten sieht die KI keine echte Verbesserung.</p>` : ''}
     ${an.spieltipps?.length ? `<b class="small">Spieltipps</b>${ul(an.spieltipps)}` : ''}</div>`;
 }
 

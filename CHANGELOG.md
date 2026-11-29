@@ -2,6 +2,15 @@
 
 All notable changes to Manaforge are documented here.
 
+## [0.8.0] – 2026-11-29
+### Changed
+- AI deck analysis is more consistent and more honest: fixed grading scale (format measured on its own terms, Casual/Limited not against the tournament meta), facts counted by the app (lands, curve, removal, card draw, evasion) instead of AI guesses, lower randomness, and earlier analyses plus applied swaps are passed on so grades don't drift down after following the AI's own advice
+- Goal “better than grade 3”: the AI only suggests swaps that clearly improve the deck, states the best grade reachable with your cards and says honestly when nothing better is possible (no swaps instead of downgrades)
+- Swap suggestions are double-checked: cards that aren't available are dropped, and swaps the app rates as clearly weaker are marked with a warning
+- Colourless cards are explicitly allowed in every deck
+### Fixed
+- Analysing a deck built from an AI wish (e.g. Star Trek only) could suggest cards from other sets
+
 ## [0.7.2] – 2026-11-29
 ### Fixed
 - AI-built decks could have far too few lands (e.g. 11 in a 40-card deck). The app now enforces the usual land count (40 cards: 17, aggro 16; 60 cards: 22–26) by swapping the weakest spells for basic lands, and the AI is told the exact number
