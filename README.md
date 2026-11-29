@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-0.6.1-d6b26a">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.7.0-d6b26a">
   <img alt="Platform" src="https://img.shields.io/badge/platform-PWA%20%C2%B7%20Android%20%C2%B7%20iOS-3e8ed6">
   <img alt="No build step" src="https://img.shields.io/badge/build-none%20(vanilla%20JS)-2f9e5a">
   <img alt="Status" src="https://img.shields.io/badge/status-prototype-e0563f">
@@ -23,6 +23,8 @@
 **Manaforge** is a mobile-first web app for *Magic: The Gathering* players. It imports your collection from ManaBox (or scans cards with the phone camera), keeps it organised in folders, and suggests playable decks built **only from the cards you physically own** – with an optional Gemini-powered AI deck builder on top.
 
 It runs entirely in the browser, can be installed to the home screen like a native app, works offline and stores all data locally on your device.
+
+> **AI-generated code:** The entire source code of this project was written by an AI (Claude by Anthropic) in an iterative experiment, directed and tested by the repository owner.
 
 > The user interface is currently in **German**.
 
@@ -52,6 +54,7 @@ It runs entirely in the browser, can be installed to the home screen like a nati
 - Mono-colour, two-colour or all combinations; Aggro, Midrange, Control or automatic
 - Considers mana curve, creature count, removal, card draw, tribal synergies and land base – and never uses more copies than you own
 - **Build around a card**, build only from selected folders, legality checks
+- **Free-text wishes for the AI** – e.g. “2 decks of 40 cards from my Star Trek cards, easy to play, to play against my son”: Gemini picks the matching sets/folders, builds balanced decks that don't share physical copies and explains how to teach them
 - **Gemini AI** (optional, bring your own free API key): AI-built decks with strategy, play tips and mulligan advice; deck analysis with one-tap swap suggestions
 - Export to ManaBox, Moxfield, Archidekt and MTG Arena; warns when a card is used in more saved decks than you own copies
 

@@ -2,6 +2,12 @@
 
 All notable changes to Manaforge are documented here.
 
+## [0.7.0] – 2026-11-29
+### Added
+- “Wunsch an die KI”: describe in your own words what you want (e.g. “2 decks of 40 cards from my Star Trek cards, easy to play, so I can play against my son”). Gemini works out the number of decks, deck size, matching sets or folders, colours and difficulty, then builds the decks only from those cards
+- Decks meant to be played against each other never share physical copies; beginner-friendly decks prefer simple cards and come with tips on how to teach the game
+- The interpreted plan is shown above the results (decks, format, sets, “easy”, “no shared copies”, number of matching cards)
+
 ## [0.6.1] – 2026-10-26
 ### Added
 - Setting “Verzierung” (decoration strength): subtle (default), medium or strong

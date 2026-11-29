@@ -1,6 +1,6 @@
 'use strict';
 /* Manaforge – MTG-Sammlung & Deckbau (Prototyp) */
-const APP_VERSION = '0.6.1';
+const APP_VERSION = '0.7.0';
 
 /* ============================================================
    Hilfsfunktionen
@@ -465,7 +465,7 @@ const CREATURE_FRAC = { aggro: 0.6, midrange: 0.45, control: 0.22 };
 const bucketOf = (cmc) => Math.max(0, Math.min(5, Math.round(cmc) - 1));
 
 /** Fasst die Sammlung nach Kartennamen zusammen */
-function buildPool(folders = state.build.folders) {
+function buildPool(folders = state.build.folders, pred = null) {
   const fset = folders && folders.length ? new Set(folders) : null;
   const dig = digitalIds();
   const pool = new Map();
@@ -473,6 +473,7 @@ function buildPool(folders = state.build.folders) {
     if (fset ? !fset.has(e.folder || '_none') : dig.has(e.folder)) continue;
     const c = e.sid && state.cards.get(e.sid);
     if (!c) continue;
+    if (pred && !pred(e, c)) continue;
     let p = pool.get(c.name);
     if (!p) { p = { name: c.name, card: c, qty: 0, an: analyze(c), base: {}, sids: [] }; pool.set(c.name, p); }
     p.qty += e.qty; p.sids.push(c.id);
@@ -837,6 +838,115 @@ Antworte NUR mit JSON:
 {"bewertung":"2-4 Sätze auf Deutsch","note":"Schulnote 1-6","staerken":["..."],"schwaechen":["..."],"tausch":[{"raus":"Kartenname im Deck","rein":"Kartenname aus der Liste","anzahl":1,"grund":"kurz"}],"spieltipps":["..."]}
 Maximal 6 Tauschvorschläge. Die Deckgröße muss gleich bleiben.`;
   return geminiCall(prompt, true);
+}
+
+/* ---------- Freier Wunsch an die KI („2 Decks à 40 aus Star Trek, einfach zu spielen“) ---------- */
+/** Überblick über die Sammlung für die KI: Editionen, Ordner, Farben */
+function collectionOverview(folders) {
+  const fset = folders && folders.length ? new Set(folders) : null, dig = digitalIds();
+  const sets = new Map(), fol = new Map(); let total = 0;
+  for (const e of state.collection) {
+    if (fset ? !fset.has(e.folder || '_none') : dig.has(e.folder)) continue;
+    const c = e.sid && state.cards.get(e.sid); if (!c) continue;
+    total += e.qty;
+    const k = c.set || e.set; const st = sets.get(k) || { code: k, name: c.setName || e.setName || k.toUpperCase(), n: 0 };
+    st.n += e.qty; sets.set(k, st);
+    const fn = e.folder ? (state.folders.find(f => f.id === e.folder)?.name || '?') : '(ohne Ordner)';
+    fol.set(fn, (fol.get(fn) || 0) + e.qty);
+  }
+  return { total, sets: [...sets.values()].sort((a, b) => b.n - a.n), folders: [...fol.entries()].sort((a, b) => b[1] - a[1]) };
+}
+
+/** Schritt 1: Wunsch verstehen → Plan (Anzahl, Format, Auswahl der Karten) */
+async function geminiWishPlan(wish, folders) {
+  const ov = collectionOverview(folders);
+  const fmts = Object.entries(FORMATS).filter(([, F]) => !F.arena).map(([k, F]) => `${k} = ${F.label} (${F.size} Karten)`).join('; ');
+  const prompt = `Ein Magic: The Gathering Spieler äußert einen Wunsch für Decks aus seiner physischen Sammlung (${ov.total} Karten). Übersetze den Wunsch in einen Plan.
+Wunsch: """${wish}"""
+
+Verfügbare Formate: ${fmts}. Wähle limited40 für 40-Karten-Decks, casual60 für 60 Karten ohne Formatwunsch.
+Editionen in der Sammlung (Code | Name | Anzahl Karten):
+${ov.sets.map(x => `${x.code} | ${x.name} | ${x.n}`).join('\n')}
+Ordner (Name | Anzahl):
+${ov.folders.map(([n, c]) => `${n} | ${c}`).join('\n')}
+
+Antworte NUR mit JSON:
+{"anzahl_decks":1,"format":"limited40","sets":["Editionscodes, auf die der Wunsch passt – leer = alle"],"ordner":["Ordnernamen, falls der Wunsch einen Ordner meint – sonst leer"],"farben":[["W","U"]],"einfach":false,"gleichzeitig":false,"ausgeglichen":false,"zusammenfassung":"1 Satz auf Deutsch, was gebaut wird","hinweise":"Wünsche für den Deckbauer in 1-3 Sätzen"}
+Regeln: "sets" nur mit Codes aus der Liste (z. B. alle Editionen, die zum genannten Thema gehören). "farben" nur füllen, wenn der Wunsch Farben nennt, sonst leere Liste. "einfach" = true bei Anfängern, Kindern oder „leicht zu spielen“. "gleichzeitig" = true, wenn die Decks gegeneinander gespielt werden sollen (dann darf keine Karte doppelt verwendet werden). "ausgeglichen" = true, wenn die Decks etwa gleich stark sein sollen.`;
+  const r = await geminiCall(prompt, true);
+  const known = new Set(ov.sets.map(x => x.code));
+  const plan = {
+    n: Math.max(1, Math.min(4, parseInt(r.anzahl_decks, 10) || 1)),
+    format: FORMATS[r.format] && !FORMATS[r.format].arena ? r.format : 'casual60',
+    sets: (r.sets || []).map(x => String(x).toLowerCase()).filter(x => known.has(x)),
+    folderNames: (r.ordner || []).map(String),
+    colors: (r.farben || []).map(cs => (Array.isArray(cs) ? cs : [cs]).map(c => String(c).toUpperCase()).filter(c => COLORS.includes(c))).filter(cs => cs.length),
+    simple: !!r.einfach, together: !!r.gleichzeitig, balanced: !!r.ausgeglichen,
+    summary: String(r.zusammenfassung || ''), notes: String(r.hinweise || ''),
+  };
+  const fids = plan.folderNames.map(n => state.folders.find(f => f.name.toLowerCase() === n.toLowerCase())?.id || (/ohne ordner/i.test(n) ? '_none' : null)).filter(Boolean);
+  plan.folderIds = fids;
+  return plan;
+}
+
+/** Pool-Kopie mit bereits verbrauchten Exemplaren (für Decks, die gleichzeitig gespielt werden) */
+function poolMinus(pool, used) {
+  const out = new Map();
+  for (const [k, p] of pool) {
+    const q = p.qty - (used.get(k) || 0);
+    if (q > 0 || p.an.isBasic) out.set(k, { ...p, qty: Math.max(q, 0) });
+  }
+  return out;
+}
+
+/** Schritt 2: Decks aus der gefilterten Auswahl bauen, validieren, gemeinsame Exemplare berücksichtigen */
+async function geminiWish(wish) {
+  const b = state.build;
+  const plan = await geminiWishPlan(wish, b.folders);
+  const F = FORMATS[plan.format], maxC = maxCopies(F);
+  const sets = new Set(plan.sets), fids = new Set(plan.folderIds);
+  const pred = (e, c) => (!sets.size || sets.has(c.set)) && (!fids.size || fids.has(e.folder || '_none'));
+  const pool = buildPool(b.folders, pred);
+  const usable = [...pool.values()].filter(p => !p.an.excluded && !p.an.isBasic);
+  const owned = usable.reduce((s, p) => s + p.qty, 0);
+  if (usable.length < 8) throw new Error(`Zu wenige passende Karten gefunden (${owned}). ${plan.summary}`);
+  const cands = usable.sort((x, y) => baseOf(y, 'midrange', F.limited) - baseOf(x, 'midrange', F.limited)).slice(0, 450);
+  const prompt = `Du bist ein erfahrener Magic: The Gathering Deckbauer und geduldiger Lehrer. Erfülle diesen Wunsch des Spielers:
+"""${wish}"""
+Plan: ${plan.n} Deck(s), ${F.label}. ${plan.notes}
+${formatRules(F)}
+${plan.colors.length ? `Gewünschte Farben: ${plan.colors.map(cs => cs.join('/')).join(' und ')}.` : 'Wähle passende Farben (1-2 Farben pro Deck).'}
+${plan.together && plan.n > 1 ? `WICHTIG: Die Decks werden gleichzeitig gegeneinander gespielt. Zusammen dürfen sie von jeder Karte höchstens so viele Exemplare enthalten, wie verfügbar sind (Zahl vor dem x). Gib den Decks unterschiedliche Farben.` : ''}
+${plan.balanced && plan.n > 1 ? 'Die Decks sollen etwa gleich stark sein, damit es spannende Partien gibt.' : ''}
+${plan.simple ? 'Die Decks sollen EINFACH zu spielen sein (Anfänger/Kind): bevorzuge Kreaturen mit klaren Fähigkeiten (Flugfähigkeit, Verteidiger, Eile, Wachsamkeit …), einfache Removal-Zauber und eine niedrige Manakurve; meide komplizierte Karten mit vielen Auslösern, Stapel-Tricks, Gegenzauber oder langen Texten. Höchstens zwei Farben pro Deck.' : 'Achte auf eine saubere Manakurve und Synergien.'}
+Verwende AUSSCHLIESSLICH Karten aus der Liste (die Zahl vor dem x ist die verfügbare Anzahl) plus Standardländer.
+
+Antworte NUR mit JSON:
+{"decks":[{"name":"kurzer deutscher Deckname","farben":["W","U"],"archetyp":"Aggro|Midrange|Kontrolle","strategie":"2-4 Sätze auf Deutsch","karten":[{"name":"exakter englischer Kartenname","anzahl":2}],"spieltipps":["kurzer Tipp"],"mulligan":"1 Satz"}],"hinweis":"${plan.simple ? '3-5 Sätze auf Deutsch: wie man die Decks einem Anfänger beibringt (Ablauf einer Runde, worauf achten)' : '1-2 Sätze auf Deutsch'}"}
+Jedes Deck muss inklusive Länder genau ${F.size} Karten haben.
+
+Kartenliste (Anzahl x Name | Kosten | Typ | Text | Stärke):
+${cands.map(p => cardLine(p, maxC)).join('\n')}`;
+  const r = await geminiCall(prompt, true);
+  const used = new Map(), decks = [];
+  for (const [i, d] of (r.decks || []).slice(0, plan.n).entries()) {
+    let colors = (d.farben || []).map(c => String(c).toUpperCase()).filter(c => COLORS.includes(c));
+    if (!colors.length) colors = plan.colors[i] || [];
+    if (!colors.length) {   // aus den Karten ableiten
+      const pip = { W: 0, U: 0, B: 0, R: 0, G: 0 };
+      for (const it of d.karten || []) { const p = pool.get(String(it.name)); if (p) COLORS.forEach(k => pip[k] += p.an.pips[k] * (it.anzahl || 1)); }
+      colors = COLORS.filter(k => pip[k] > 0).sort((a, b) => pip[b] - pip[a]).slice(0, 2);
+    }
+    const arch = /aggro/i.test(d.archetyp) ? 'aggro' : /kontroll|control/i.test(d.archetyp) ? 'control' : 'midrange';
+    const avail = plan.together ? poolMinus(pool, used) : pool;
+    const deck = validateAIDeck(d, { format: plan.format, colors: colors.length ? colors : ['G'], arch, pool: avail });
+    if (plan.together) deck.cards.forEach(c => { if (!pool.get(c.name)?.an.isBasic) used.set(c.name, (used.get(c.name) || 0) + c.n); });
+    deck.folders = (b.folders || []).slice(); deck.digital = false;
+    deck.ai.wish = wish;
+    decks.push(deck);
+  }
+  if (!decks.length) throw new Error('Gemini hat keine Decks geliefert.');
+  return { decks, plan, note: String(r.hinweis || ''), owned };
 }
 
 /* ============================================================
@@ -2250,6 +2360,13 @@ function renderBuild() {
   const seg = (key, opts) => `<div class="seg" data-seg="${key}">${opts.map(([v, l]) => `<button data-v="${v}" class="${b[key] === v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
   const hasKey = !!Settings.get('geminiKey');
   main.innerHTML = `
+    <div class="panel wishpanel">
+      <label class="field"><span>✦ Wunsch an die KI</span>
+        <textarea id="wish" rows="3" placeholder="z. B. 2 Decks à 40 Karten aus meinen Star-Trek-Karten, einfach zu spielen, damit ich gegen meinen Sohn spielen kann">${esc(b.wish || '')}</textarea>
+      </label>
+      <button class="btn block" id="goWish" style="border-color:var(--ai-line);color:var(--ai)">✦ Wunsch erfüllen${hasKey ? '' : ' (API-Key fehlt)'}</button>
+      <div class="tiny muted" style="margin-top:6px">Gemini versteht Anzahl, Kartenzahl, Edition oder Ordner, Farben und Schwierigkeit und baut nur aus deinen Karten. Decks zum Gegeneinander-Spielen teilen sich keine Exemplare.</div>
+    </div>
     <div class="panel">
       <label class="field"><span>Format</span></label>
       <div class="filters" data-seg="format">${Object.entries(FORMATS).filter(([, F]) => !F.arena || state.folders.some(f => f.digital)).map(([k, F]) => `<button class="fchip ${b.format === k ? 'on' : ''}" data-v="${k}">${F.label}</button>`).join('')}</div>
@@ -2294,6 +2411,27 @@ function renderBuild() {
   }));
   $('#go').addEventListener('click', runSuggest);
   $('#goAI').addEventListener('click', runGemini);
+  $('#wish').addEventListener('input', e => { b.wish = e.target.value; });
+  $('#goWish').addEventListener('click', runWish);
+}
+
+async function runWish() {
+  const wish = ($('#wish')?.value || '').trim();
+  state.build.wish = wish;
+  if (!wish) { toast('Bitte zuerst einen Wunsch eintippen'); return; }
+  if (!Settings.get('geminiKey')) { toast('Bitte zuerst einen Gemini-API-Key in den Einstellungen eintragen.', 4000); return; }
+  overlay(spinnerHTML('Gemini erfüllt deinen Wunsch …', 'Wunsch verstehen, passende Karten suchen, Decks bauen'));
+  try {
+    const res = await geminiWish(wish);
+    overlay();
+    state.wishInfo = res;
+    state.results = res.decks.concat(state.results.filter(d => !d.ai?.wish));
+    $('#results').innerHTML = resultsHTML();
+    $('#results').scrollIntoView({ behavior: 'smooth' });
+  } catch (e) {
+    overlay(); console.error(e);
+    toast('Gemini: ' + e.message, 6000);
+  }
 }
 
 function readForced() {
@@ -2378,11 +2516,25 @@ function suggHTML(d, i, saved = false) {
   </div>`;
 }
 
+function wishInfoHTML() {
+  const w = state.wishInfo;
+  if (!w || !state.results.some(d => d.ai?.wish)) return '';
+  const p = w.plan, F = FORMATS[p.format];
+  const setNames = p.sets.map(code => state.cards.size && [...state.cards.values()].find(c => c.set === code)?.setName || code.toUpperCase());
+  const chips = [`${p.n} Deck${p.n > 1 ? 's' : ''}`, F.label, ...(setNames.length ? setNames : []), ...(p.folderNames || []).map(n => '📁 ' + n), p.simple ? 'einfach' : '', p.together && p.n > 1 ? 'ohne doppelte Exemplare' : '', p.balanced && p.n > 1 ? 'ausgeglichen' : '', `${w.owned} passende Karten`].filter(Boolean);
+  return `<div class="panel ai-box" style="margin-top:16px;border-color:var(--ai-line)">
+    <b>✦ ${esc(p.summary || 'Dein Wunsch')}</b>
+    <div class="chips" style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0">${chips.map(c => `<span class="chip">${esc(c)}</span>`).join('')}</div>
+    ${w.note ? `<p class="small" style="margin:6px 0 0">${esc(w.note)}</p>` : ''}
+  </div>`;
+}
+
 function resultsHTML() {
   if (!state.results.length) return '';
   const top = state.results.find(d => d.score != null);
   const thin = top && top.warnings.some(w => w.startsWith('Nur'));
   return `${thin ? `<div class="panel small" style="border-color:var(--warn-line);margin-top:16px">⚠ Für <b>${FORMATS[top.format].label}</b> hast du in diesen Farben nicht genug passende Karten für ein volles Deck. Probier „Casual 60“, „Limited 40“ oder andere Farben.</div>` : ''}
+    ${wishInfoHTML()}
     <h2 style="margin:18px 0 4px">Vorschläge</h2><p class="small muted" style="margin:0 0 6px">Sortiert nach Stärke-Schätzung. Tippe für Details.</p>
     ${state.results.map((d, i) => suggHTML(d, i)).join('')}`;
 }
